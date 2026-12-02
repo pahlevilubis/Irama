@@ -2,6 +2,8 @@ package com.irama.player
 
 import android.app.Application
 import com.irama.player.audio.AudioFx
+import com.irama.player.data.CustomOrder
+import com.irama.player.data.PlayStats
 import com.irama.player.data.PlaylistStore
 import com.irama.player.download.YtDownloader
 
@@ -10,6 +12,8 @@ class IramaApplication : Application() {
         super.onCreate()
         AudioFx.init(this)
         PlaylistStore.init(this)
+        PlayStats.init(this)
+        CustomOrder.init(this)
         YtDownloader.init(this)
     }
 }

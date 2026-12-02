@@ -18,6 +18,12 @@ Aplikasi pemutar lagu yang sudah ada di HP (offline).
   favorit ♥, tambah ke playlist, **ganti nama**, **pindah ke folder / folder baru**, bagikan ke WhatsApp,
   info lagu, **hapus**. Di tab Folder: buat folder baru, ganti nama folder, hapus folder.
   (Untuk file milik aplikasi lain, Android akan menampilkan dialog izin — itu normal.)
+- **Pilih banyak lagu sekaligus** — tekan lama sebuah lagu, centang beberapa, lalu hapus / pindah folder /
+  tambah ke playlist sekaligus
+- **Geser untuk mengatur urutan (☰)** — di urutan *Urutan Sendiri*, di dalam playlist, dan di layar **Antrean**
+  (ikon antrean di layar pemutar)
+- **Jarang Diputar** — urutan yang menaruh lagu yang belum/jarang diputar di atas, supaya lagu yang tidak
+  terpakai mudah ditemukan dan dihapus (lagu dihitung "diputar" kalau didengarkan minimal 20 detik)
 - **Playlist & Favorit** — tab Playlist, tombol ♥ di layar pemutar
 - **Urutkan lagu** berdasarkan judul, artis, terbaru, atau durasi
 - **Kecepatan & nada** (0.5x–2x, nada −6 s/d +6) — enak untuk karaoke

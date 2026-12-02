@@ -1,6 +1,7 @@
 package com.irama.player.data
 
 import android.content.Context
+import android.content.SharedPreferences
 import androidx.core.content.edit
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -8,6 +9,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -39,6 +41,71 @@ object TitleOverrides {
     fun remove(context: Context, songIds: Collection<Long>) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit {
             songIds.forEach { id -> this.remove(id.toString()) }
+        }
+    }
+}
+
+/**
+ * Berapa kali tiap lagu diputar (dihitung kalau diputar minimal 20 detik) dan kapan terakhir.
+ * Dipakai untuk urutan "Jarang Diputar" supaya lagu yang tidak terpakai mudah ditemukan.
+ */
+object PlayStats {
+    private const val PREFS = "play_stats"
+    private var prefs: SharedPreferences? = null
+
+    private val _version = MutableStateFlow(0)
+    /** Naik setiap kali ada lagu yang tercatat diputar. */
+    val version: StateFlow<Int> = _version.asStateFlow()
+
+    fun init(context: Context) {
+        if (prefs == null) prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    }
+
+    fun record(songId: Long) {
+        val p = prefs ?: return
+        p.edit {
+            putInt("c$songId", p.getInt("c$songId", 0) + 1)
+            putLong("t$songId", System.currentTimeMillis())
+        }
+        _version.update { it + 1 }
+    }
+
+    /** Jumlah putar per ID lagu (yang belum pernah diputar tidak ada di map). */
+    fun counts(): Map<Long, Int> =
+        prefs?.all.orEmpty().mapNotNull { (k, v) ->
+            if (k.startsWith("c")) k.substring(1).toLongOrNull()?.let { id -> (v as? Int)?.let { id to it } } else null
+        }.toMap()
+
+    fun lastPlayed(): Map<Long, Long> =
+        prefs?.all.orEmpty().mapNotNull { (k, v) ->
+            if (k.startsWith("t")) k.substring(1).toLongOrNull()?.let { id -> (v as? Long)?.let { id to it } } else null
+        }.toMap()
+}
+
+/** Urutan lagu buatan sendiri (mode "Urutan Sendiri" di tab Lagu). */
+object CustomOrder {
+    private val _order = MutableStateFlow<List<Long>>(emptyList())
+    val order: StateFlow<List<Long>> = _order.asStateFlow()
+    private var file: File? = null
+
+    fun init(context: Context) {
+        if (file != null) return
+        val f = File(context.filesDir, "custom_order.txt")
+        file = f
+        _order.value = try {
+            if (f.exists()) f.readText().split(',').mapNotNull { it.trim().toLongOrNull() } else emptyList()
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    fun set(ids: List<Long>) {
+        if (ids == _order.value) return
+        _order.value = ids
+        try {
+            file?.writeText(ids.joinToString(","))
+        } catch (e: Exception) {
+            // abaikan
         }
     }
 }
@@ -98,6 +165,11 @@ object PlaylistStore {
             }
         }
         return added
+    }
+
+    /** Simpan urutan baru hasil geser (drag). */
+    fun setOrder(id: String, songIds: List<Long>) {
+        update { list -> list.map { if (it.id == id) it.copy(songIds = songIds.distinct()) else it } }
     }
 
     fun removeSong(id: String, songId: Long) {

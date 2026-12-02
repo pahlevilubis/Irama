@@ -21,10 +21,12 @@ import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import com.irama.player.PlaybackService
 import com.irama.player.data.AlbumGroup
+import com.irama.player.data.CustomOrder
 import com.irama.player.data.LibraryEvents
 import com.irama.player.data.MediaOps
 import com.irama.player.data.MusicRepository
 import com.irama.player.data.NamedGroup
+import com.irama.player.data.PlayStats
 import com.irama.player.data.PlaylistStore
 import com.irama.player.data.Song
 import com.irama.player.data.groupAlbums
@@ -63,6 +65,7 @@ data class PlaybackState(
     val durationMs: Long = 0L,
     val shuffle: Boolean = false,
     val repeatMode: Int = Player.REPEAT_MODE_OFF,
+    val currentIndex: Int = -1,
     val speed: Float = 1f,
     /** Geser nada dalam semitone (0 = normal). */
     val pitchSemitones: Float = 0f,
@@ -75,7 +78,17 @@ enum class SortOrder(val label: String) {
     ARTIST("Artis"),
     NEWEST("Terbaru"),
     LONGEST("Terpanjang"),
+    LEAST_PLAYED("Jarang Diputar"),
+    CUSTOM("Urutan Sendiri"),
 }
+
+/** Satu lagu di antrean pemutar. [key] unik walau lagu yang sama masuk dua kali. */
+data class QueueEntry(
+    val key: String,
+    val mediaId: String,
+    val title: String,
+    val artist: String,
+)
 
 data class PlaylistView(
     val id: String,
@@ -103,14 +116,35 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     )
     val sort: StateFlow<SortOrder> = _sort.asStateFlow()
 
-    val sortedSongs: StateFlow<List<Song>> = combine(_songs, _sort) { list, order ->
+    val sortedSongs: StateFlow<List<Song>> = combine(_songs, _sort, PlayStats.version, CustomOrder.order) { list, order, _, custom ->
         when (order) {
             SortOrder.TITLE -> list
             SortOrder.ARTIST -> list.sortedWith(compareBy<Song>({ it.artist.lowercase() }, { it.title.lowercase() }))
             SortOrder.NEWEST -> list.sortedByDescending { it.dateAdded }
             SortOrder.LONGEST -> list.sortedByDescending { it.durationMs }
+            SortOrder.LEAST_PLAYED -> {
+                val counts = PlayStats.counts()
+                val last = PlayStats.lastPlayed()
+                // Belum pernah diputar paling atas, lalu yang paling jarang & paling lama tidak diputar
+                list.sortedWith(compareBy<Song>({ counts[it.id] ?: 0 }, { last[it.id] ?: 0L }, { it.title.lowercase() }))
+            }
+            SortOrder.CUSTOM -> {
+                val pos = HashMap<Long, Int>(custom.size * 2)
+                custom.forEachIndexed { i, id -> pos[id] = i }
+                // Lagu baru (belum pernah diatur) masuk di bawah
+                list.sortedWith(compareBy<Song>({ pos[it.id] ?: Int.MAX_VALUE }, { it.title.lowercase() }))
+            }
         }
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    /** Jumlah putar per lagu, untuk ditampilkan di urutan "Jarang Diputar". */
+    val playCounts: StateFlow<Map<Long, Int>> = PlayStats.version
+        .map { PlayStats.counts() }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+
+    private val _queue = MutableStateFlow<List<QueueEntry>>(emptyList())
+    val queue: StateFlow<List<QueueEntry>> = _queue.asStateFlow()
 
     val albums: StateFlow<List<AlbumGroup>> = _songs
         .map { groupAlbums(it) }
@@ -154,6 +188,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     private val listener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
             refresh()
+            if (events.containsAny(Player.EVENT_TIMELINE_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION)) refreshQueue()
         }
     }
 
@@ -171,6 +206,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                 controller = c
                 c.addListener(listener)
                 refresh()
+                refreshQueue()
                 pendingExternal?.let {
                     pendingExternal = null
                     openExternal(it)
@@ -227,7 +263,17 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             _songs.value = list
             _loading.value = false
             refresh()
+            refreshQueue()
         }
+    }
+
+    /** Simpan urutan hasil geser di mode "Urutan Sendiri". */
+    fun setCustomOrder(songs: List<Song>) {
+        CustomOrder.set(songs.map { it.id })
+    }
+
+    fun setPlaylistOrder(playlistId: String, songs: List<Song>) {
+        PlaylistStore.setOrder(playlistId, songs.map { it.id })
     }
 
     fun setSort(order: SortOrder) {
@@ -323,6 +369,56 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         c.playbackParameters = PlaybackParameters(speed, 2f.pow(semitones / 12f))
     }
 
+    // ---------- Antrean ----------
+
+    private fun refreshQueue() {
+        val c = controller ?: return
+        val seen = HashMap<String, Int>()
+        val list = ArrayList<QueueEntry>(c.mediaItemCount)
+        for (i in 0 until c.mediaItemCount) {
+            val item = c.getMediaItemAt(i)
+            val n = seen.getOrDefault(item.mediaId, 0)
+            seen[item.mediaId] = n + 1
+            val song = songsById[item.mediaId]
+            list += QueueEntry(
+                key = "${item.mediaId}#$n",
+                mediaId = item.mediaId,
+                title = song?.title ?: item.mediaMetadata.title?.toString() ?: "Audio",
+                artist = song?.artist ?: item.mediaMetadata.artist?.toString().orEmpty(),
+            )
+        }
+        _queue.value = list
+    }
+
+    fun playQueueIndex(index: Int) {
+        val c = controller ?: return
+        if (index !in 0 until c.mediaItemCount) return
+        c.seekToDefaultPosition(index)
+        c.play()
+    }
+
+    fun moveQueueItem(from: Int, to: Int) {
+        val c = controller ?: return
+        if (from == to || from !in 0 until c.mediaItemCount || to !in 0 until c.mediaItemCount) return
+        c.moveMediaItem(from, to)
+    }
+
+    fun removeQueueItem(index: Int) {
+        val c = controller ?: return
+        if (index !in 0 until c.mediaItemCount) return
+        c.removeMediaItem(index)
+    }
+
+    /** Hapus semua lagu di antrean setelah lagu yang sedang diputar. */
+    fun clearUpcoming() {
+        val c = controller ?: return
+        val next = c.currentMediaItemIndex + 1
+        if (next < c.mediaItemCount) {
+            c.removeMediaItems(next, c.mediaItemCount)
+            toast("Antrean berikutnya dikosongkan")
+        }
+    }
+
     private fun removeFromQueue(mediaIds: Set<String>) {
         val c = controller ?: return
         for (i in c.mediaItemCount - 1 downTo 0) {
@@ -347,6 +443,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             durationMs = if (dur > 0) dur else song?.durationMs ?: 0L,
             shuffle = c.shuffleModeEnabled,
             repeatMode = c.repeatMode,
+            currentIndex = c.currentMediaItemIndex,
             speed = params.speed,
             pitchSemitones = ((12.0 * ln(params.pitch.toDouble()) / ln(2.0)) * 2).roundToInt() / 2f,
         )

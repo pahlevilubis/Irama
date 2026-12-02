@@ -2,6 +2,8 @@ package com.irama.player
 
 import android.app.PendingIntent
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -15,6 +17,7 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.irama.player.audio.AudioFx
 import com.irama.player.audio.SleepTimer
+import com.irama.player.data.PlayStats
 
 /**
  * Service pemutar musik. Tetap jalan di background, menampilkan kontrol di
@@ -41,10 +44,14 @@ class PlaybackService : MediaSessionService() {
             .setWakeMode(C.WAKE_MODE_LOCAL)
             .build()
 
-        // Pasang equalizer & efek ke sesi audio pemutar
+        // Pasang equalizer & efek ke sesi audio pemutar + catat lagu yang diputar
         player.addListener(object : Player.Listener {
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
                 AudioFx.attach(audioSessionId)
+            }
+
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                startPlayTracking(mediaItem)
             }
         })
         AudioFx.attach(player.audioSessionId)
@@ -77,6 +84,37 @@ class PlaybackService : MediaSessionService() {
             .build()
     }
 
+    // ---------- Pencatat jumlah putar (untuk urutan "Jarang Diputar") ----------
+
+    private val handler = Handler(Looper.getMainLooper())
+    private var trackingId: Long? = null
+    private var counted = false
+
+    private val playChecker = object : Runnable {
+        override fun run() {
+            val p = mediaSession?.player ?: return
+            val id = p.currentMediaItem?.mediaId?.let { songIdOf(it) }
+            if (id == null || id != trackingId || counted) return
+            if (p.currentPosition >= 20_000) {
+                counted = true
+                PlayStats.record(id)
+            } else {
+                handler.postDelayed(this, 5_000)
+            }
+        }
+    }
+
+    private fun startPlayTracking(item: MediaItem?) {
+        handler.removeCallbacks(playChecker)
+        trackingId = item?.mediaId?.let { songIdOf(it) }
+        counted = false
+        if (trackingId != null) handler.postDelayed(playChecker, 5_000)
+    }
+
+    /** ID MediaStore dari URI lagu, misalnya content://media/external/audio/media/123 → 123. */
+    private fun songIdOf(mediaId: String): Long? =
+        if (mediaId.startsWith("content://media/")) mediaId.substringAfterLast('/').toLongOrNull() else null
+
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? =
         mediaSession
 
@@ -89,6 +127,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        handler.removeCallbacks(playChecker)
         SleepTimer.cancel()
         SleepTimer.onFire = null
         AudioFx.release()

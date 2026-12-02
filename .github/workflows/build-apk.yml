@@ -2,6 +2,7 @@ name: Build APK Irama
 
 on:
   push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -37,8 +38,9 @@ jobs:
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
         run: |
+          set -o pipefail
           chmod +x ./gradlew
-          ./gradlew assembleRelease --no-daemon --stacktrace
+          ./gradlew assembleRelease --no-daemon --stacktrace 2>&1 | tee "$RUNNER_TEMP/build.log"
           cp app/build/outputs/apk/release/app-release.apk Irama.apk
 
       - name: Upload APK
@@ -57,3 +59,26 @@ jobs:
           body: APK Irama siap pasang. Download Irama.apk di bawah ini.
           files: Irama.apk
           make_latest: true
+
+      # Salinan hasil build (APK atau log error) di branch "ci-output",
+      # supaya asisten AI bisa mengambilnya lewat git
+      - name: Simpan hasil ke branch ci-output
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          OUT="$RUNNER_TEMP/ci-output"
+          mkdir -p "$OUT" && cd "$OUT"
+          git init -q -b ci-output
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ -f "$GITHUB_WORKSPACE/Irama.apk" ]; then
+            cp "$GITHUB_WORKSPACE/Irama.apk" .
+            echo "success $GITHUB_SHA run=$GITHUB_RUN_NUMBER" > status.txt
+          else
+            echo "failed $GITHUB_SHA run=$GITHUB_RUN_NUMBER" > status.txt
+          fi
+          if [ -f "$RUNNER_TEMP/build.log" ]; then tail -c 300000 "$RUNNER_TEMP/build.log" > build.log; fi
+          git add -A
+          git commit -qm "Hasil build $GITHUB_RUN_NUMBER ($GITHUB_SHA)"
+          git push -qf "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" ci-output

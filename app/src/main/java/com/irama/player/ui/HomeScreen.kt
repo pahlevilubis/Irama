@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -34,7 +35,9 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Folder
@@ -43,9 +46,11 @@ import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Sort
 import androidx.compose.material3.Button
@@ -82,11 +87,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import com.irama.player.data.AlbumGroup
 import com.irama.player.data.NamedGroup
 import com.irama.player.data.Song
@@ -121,6 +128,10 @@ class HomeCallbacks(
     val onNewFolder: () -> Unit,
     val onPlaylistMore: (PlaylistView) -> Unit,
     val onNewPlaylist: () -> Unit,
+    val onCustomOrder: (List<Song>) -> Unit,
+    val onBulkAddToPlaylist: (List<Song>) -> Unit,
+    val onBulkMove: (List<Song>) -> Unit,
+    val onBulkDelete: (List<Song>) -> Unit,
 )
 
 @Composable
@@ -131,6 +142,7 @@ fun HomeScreen(
     folders: List<NamedGroup>,
     playlists: List<PlaylistView>,
     favoriteIds: Set<Long>,
+    playCounts: Map<Long, Int>,
     sort: SortOrder,
     loading: Boolean,
     state: PlaybackState,
@@ -143,6 +155,17 @@ fun HomeScreen(
     var query by rememberSaveable { mutableStateOf("") }
     var showAbout by rememberSaveable { mutableStateOf(false) }
     var showOverflow by remember { mutableStateOf(false) }
+    // Mode pilih banyak lagu (tekan lama sebuah lagu)
+    var selected by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    val selecting = selected.isNotEmpty()
+    LaunchedEffect(songs) {
+        // Lagu yang sudah dihapus otomatis keluar dari pilihan
+        if (selecting) {
+            val ids = songs.mapTo(HashSet()) { it.id }
+            selected = selected.filterTo(HashSet()) { it in ids }
+        }
+    }
+    BackHandler(enabled = selecting && !overlayOpen) { selected = emptySet() }
 
     if (showAbout) {
         AboutDialog(onDismiss = { showAbout = false })
@@ -155,7 +178,45 @@ fun HomeScreen(
 
     Scaffold(
         containerColor = cs.background,
-        topBar = {
+        topBar = topBar@{
+            if (selecting) {
+                val chosen = songs.filter { it.id in selected }
+                TopAppBar(
+                    navigationIcon = {
+                        IconButton(onClick = { selected = emptySet() }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Batal pilih")
+                        }
+                    },
+                    title = { Text("${selected.size} dipilih") },
+                    actions = {
+                        IconButton(onClick = {
+                            selected = if (selected.size == songs.size) emptySet() else songs.mapTo(HashSet()) { it.id }
+                        }) {
+                            Icon(Icons.Rounded.SelectAll, contentDescription = "Pilih semua")
+                        }
+                        IconButton(onClick = {
+                            cb.onBulkAddToPlaylist(chosen)
+                            selected = emptySet()
+                        }) {
+                            Icon(Icons.Rounded.PlaylistAdd, contentDescription = "Tambah ke playlist")
+                        }
+                        IconButton(onClick = {
+                            cb.onBulkMove(chosen)
+                            selected = emptySet()
+                        }) {
+                            Icon(Icons.Rounded.DriveFileMove, contentDescription = "Pindah ke folder")
+                        }
+                        IconButton(onClick = {
+                            cb.onBulkDelete(chosen)
+                            selected = emptySet()
+                        }) {
+                            Icon(Icons.Rounded.Delete, contentDescription = "Hapus", tint = cs.error)
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = cs.surfaceContainerHigh)
+                )
+                return@topBar
+            }
             TopAppBar(
                 title = {
                     if (searching) {
@@ -247,7 +308,7 @@ fun HomeScreen(
             )
         },
         floatingActionButton = {
-            if (!searching) {
+            if (!searching && !selecting) {
                 FloatingActionButton(
                     onClick = cb.onOpenRecorder,
                     containerColor = cs.secondary,
@@ -270,7 +331,12 @@ fun HomeScreen(
                 }
                 songs.isEmpty() -> EmptyLibrary(cb)
                 searching -> SearchResults(songs, query, state.mediaId, favoriteIds, cb)
-                else -> LibraryPager(songs, albums, artists, folders, playlists, favoriteIds, sort, state.mediaId, cb)
+                else -> LibraryPager(
+                    songs, albums, artists, folders, playlists, favoriteIds, playCounts, sort, state.mediaId,
+                    selected = selected,
+                    onSelectionChange = { selected = it },
+                    cb = cb
+                )
             }
         }
     }
@@ -328,14 +394,21 @@ private fun LibraryPager(
     folders: List<NamedGroup>,
     playlists: List<PlaylistView>,
     favoriteIds: Set<Long>,
+    playCounts: Map<Long, Int>,
     sort: SortOrder,
     currentId: String?,
+    selected: Set<Long>,
+    onSelectionChange: (Set<Long>) -> Unit,
     cb: HomeCallbacks,
 ) {
     val cs = MaterialTheme.colorScheme
     val tabs = listOf("Lagu", "Playlist", "Album", "Artis", "Folder")
     val pager = rememberPagerState(pageCount = { tabs.size })
     val scope = rememberCoroutineScope()
+    // Pindah tab = keluar dari mode pilih
+    LaunchedEffect(pager.currentPage) {
+        if (pager.currentPage != 0 && selected.isNotEmpty()) onSelectionChange(emptySet())
+    }
 
     Column(Modifier.fillMaxSize()) {
         TabRow(
@@ -355,7 +428,7 @@ private fun LibraryPager(
         }
         HorizontalPager(state = pager, modifier = Modifier.fillMaxSize()) { page ->
             when (page) {
-                0 -> SongsTab(songs, currentId, favoriteIds, sort, cb)
+                0 -> SongsTab(songs, currentId, favoriteIds, playCounts, sort, selected, onSelectionChange, cb)
                 1 -> PlaylistsTab(playlists, cb)
                 2 -> AlbumsTab(albums) { a -> cb.onOpenDetail(Detail(a.title, a.artist, a.songs)) }
                 3 -> GroupsTab(artists, icon = null, onMore = null, header = null) { g ->
@@ -388,56 +461,114 @@ private fun SongsTab(
     songs: List<Song>,
     currentId: String?,
     favoriteIds: Set<Long>,
+    playCounts: Map<Long, Int>,
     sort: SortOrder,
+    selected: Set<Long>,
+    onSelectionChange: (Set<Long>) -> Unit,
     cb: HomeCallbacks,
 ) {
+    val cs = MaterialTheme.colorScheme
     var sortMenu by remember { mutableStateOf(false) }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 88.dp)) {
+    val selecting = selected.isNotEmpty()
+    val custom = sort == SortOrder.CUSTOM
+    val listState = rememberLazyListState()
+    // Salinan lokal supaya geseran terasa langsung; disimpan saat jari dilepas
+    var local by remember(songs) { mutableStateOf(songs) }
+    val reorder = rememberReorderState(
+        listState = listState,
+        canMove = { it is Long },
+        onMove = { from, to ->
+            val f = local.indexOfFirst { it.id == from }
+            val t = local.indexOfFirst { it.id == to }
+            if (f >= 0 && t >= 0) local = local.toMutableList().apply { add(t, removeAt(f)) }
+        }
+    )
+    fun toggle(id: Long) {
+        onSelectionChange(if (id in selected) selected - id else selected + id)
+    }
+
+    LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 88.dp)) {
         item(key = "header") {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Button(onClick = { cb.onPlay(songs, Random.nextInt(songs.size), true) }) {
-                    Icon(Icons.Rounded.Shuffle, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Acak Semua")
-                }
-                Spacer(Modifier.weight(1f))
-                Box {
-                    TextButton(onClick = { sortMenu = true }) {
-                        Icon(Icons.Rounded.Sort, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("${sort.label} • ${songs.size}")
+            Column {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Button(onClick = { cb.onPlay(local, Random.nextInt(local.size), true) }) {
+                        Icon(Icons.Rounded.Shuffle, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Acak Semua")
                     }
-                    DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
-                        SortOrder.entries.forEach { order ->
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        "Urutkan: ${order.label}",
-                                        fontWeight = if (order == sort) FontWeight.Bold else FontWeight.Normal
-                                    )
-                                },
-                                onClick = {
-                                    sortMenu = false
-                                    cb.onSortChange(order)
-                                }
-                            )
+                    Spacer(Modifier.weight(1f))
+                    Box {
+                        TextButton(onClick = { sortMenu = true }) {
+                            Icon(Icons.Rounded.Sort, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("${sort.label} • ${songs.size}")
+                        }
+                        DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
+                            SortOrder.entries.forEach { order ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            "Urutkan: ${order.label}",
+                                            fontWeight = if (order == sort) FontWeight.Bold else FontWeight.Normal
+                                        )
+                                    },
+                                    onClick = {
+                                        sortMenu = false
+                                        cb.onSortChange(order)
+                                    }
+                                )
+                            }
                         }
                     }
                 }
+                val hint = when {
+                    selecting -> "Ketuk lagu untuk menambah/mengurangi pilihan"
+                    custom -> "Geser ☰ di kanan untuk mengatur urutan lagu sesukamu"
+                    sort == SortOrder.LEAST_PLAYED ->
+                        "Lagu yang belum/jarang diputar ada di atas. Tekan lama sebuah lagu untuk memilih beberapa, lalu hapus sekaligus."
+                    else -> null
+                }
+                if (hint != null) {
+                    Text(
+                        hint,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 6.dp)
+                    )
+                }
             }
         }
-        itemsIndexed(songs, key = { _, s -> s.id }) { i, s ->
+        itemsIndexed(local, key = { _, s -> s.id }) { i, s ->
+            val dragging = reorder.draggingKey == s.id
             SongRow(
                 s,
                 s.mediaId == currentId,
-                onClick = { cb.onPlay(songs, i, false) },
+                onClick = { if (selecting) toggle(s.id) else cb.onPlay(local, i, false) },
                 onMore = { cb.onSongMore(s) },
-                isFavorite = s.id in favoriteIds
+                isFavorite = s.id in favoriteIds,
+                info = if (sort == SortOrder.LEAST_PLAYED) {
+                    val c = playCounts[s.id] ?: 0
+                    if (c == 0) "belum pernah diputar" else "diputar $c×"
+                } else null,
+                selected = if (selecting) s.id in selected else null,
+                onLongClick = { toggle(s.id) },
+                modifier = if (dragging) {
+                    Modifier
+                        .zIndex(1f)
+                        .graphicsLayer {
+                            translationY = reorder.offsetOf(s.id)
+                            shadowElevation = 16f
+                        }
+                        .background(cs.surfaceContainerHighest)
+                } else Modifier.animateItem(),
+                trailing = if (custom) {
+                    { DragHandle(reorder, s.id) { cb.onCustomOrder(local) } }
+                } else null,
             )
         }
     }
@@ -673,7 +804,20 @@ fun DetailScreen(
     onMore: (() -> Unit)?,
     onAddSongs: (() -> Unit)?,
     miniPlayer: @Composable () -> Unit,
+    /** Playlist: lagu bisa digeser untuk mengubah urutan. */
+    onReorder: ((List<Song>) -> Unit)? = null,
 ) {
+    val listState = rememberLazyListState()
+    var local by remember(detail.songs) { mutableStateOf(detail.songs) }
+    val reorder = rememberReorderState(
+        listState = listState,
+        canMove = { it is Long },
+        onMove = { from, to ->
+            val f = local.indexOfFirst { it.id == from }
+            val t = local.indexOfFirst { it.id == to }
+            if (f >= 0 && t >= 0) local = local.toMutableList().apply { add(t, removeAt(f)) }
+        }
+    )
     val cs = MaterialTheme.colorScheme
     val totalMin = remember(detail) { detail.songs.sumOf { it.durationMs } / 60_000 }
     Scaffold(
@@ -699,7 +843,8 @@ fun DetailScreen(
         bottomBar = miniPlayer,
     ) { padding ->
         LazyColumn(
-            Modifier
+            state = listState,
+            modifier = Modifier
                 .padding(padding)
                 .fillMaxSize(),
             contentPadding = PaddingValues(bottom = 12.dp)
@@ -789,13 +934,36 @@ fun DetailScreen(
                 }
                 Spacer(Modifier.height(8.dp))
             }
-            itemsIndexed(detail.songs, key = { _, s -> s.id }) { i, s ->
+            if (onReorder != null && local.size > 1) {
+                item(key = "reorder-hint") {
+                    Text(
+                        "Geser ☰ untuk mengatur urutan lagu di playlist ini",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                    )
+                }
+            }
+            itemsIndexed(local, key = { _, s -> s.id }) { i, s ->
+                val dragging = reorder.draggingKey == s.id
                 SongRow(
                     s,
                     s.mediaId == state.mediaId,
-                    onClick = { onPlay(detail.songs, i, false) },
+                    onClick = { onPlay(local, i, false) },
                     onMore = { onSongMore(s) },
-                    isFavorite = s.id in favoriteIds
+                    isFavorite = s.id in favoriteIds,
+                    modifier = if (dragging) {
+                        Modifier
+                            .zIndex(1f)
+                            .graphicsLayer {
+                                translationY = reorder.offsetOf(s.id)
+                                shadowElevation = 16f
+                            }
+                            .background(cs.surfaceContainerHighest)
+                    } else Modifier.animateItem(),
+                    trailing = if (onReorder != null) {
+                        { DragHandle(reorder, s.id) { onReorder(local) } }
+                    } else null,
                 )
             }
         }

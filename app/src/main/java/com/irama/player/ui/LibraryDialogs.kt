@@ -82,7 +82,7 @@ sealed interface LibDialog {
     data class NewFolder(val songs: List<Song>?) : LibDialog
     data class RenameFolder(val group: NamedGroup) : LibDialog
     data class DeleteFolder(val group: NamedGroup) : LibDialog
-    data class DeleteSong(val song: Song) : LibDialog
+    data class DeleteSongs(val songs: List<Song>) : LibDialog
     data class AddToPlaylist(val songs: List<Song>) : LibDialog
     data class NewPlaylist(val songs: List<Song>?) : LibDialog
     data class RenamePlaylist(val playlist: PlaylistView) : LibDialog
@@ -194,14 +194,15 @@ fun LibraryDialogHost(
             onDismiss = dismiss
         )
 
-        is LibDialog.DeleteSong -> ConfirmDialog(
-            title = "Hapus Lagu?",
-            message = "\"${d.song.title}\" akan dihapus dari HP.",
+        is LibDialog.DeleteSongs -> ConfirmDialog(
+            title = if (d.songs.size == 1) "Hapus Lagu?" else "Hapus ${d.songs.size} Lagu?",
+            message = if (d.songs.size == 1) "\"${d.songs.first().title}\" akan dihapus dari HP."
+            else "${d.songs.size} lagu yang dipilih akan dihapus dari HP. Ini tidak bisa dibatalkan.",
             confirm = "Hapus",
             destructive = true,
             onConfirm = {
                 dismiss()
-                actions.runOp(MediaOps.Delete(listOf(d.song)))
+                actions.runOp(MediaOps.Delete(d.songs))
             },
             onDismiss = dismiss
         )
@@ -361,7 +362,7 @@ private fun SongMenuSheet(d: LibDialog.SongMenu, isFavorite: Boolean, a: Library
                     dismiss()
                     a.runOp(MediaOps.Delete(listOf(song)))
                 } else {
-                    a.show(LibDialog.DeleteSong(song))
+                    a.show(LibDialog.DeleteSongs(listOf(song)))
                 }
             }
         }

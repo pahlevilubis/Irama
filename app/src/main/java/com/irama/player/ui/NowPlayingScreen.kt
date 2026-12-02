@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -88,6 +89,7 @@ fun NowPlayingScreen(
     onToggleFavorite: () -> Unit,
     onMore: () -> Unit,
     onSpeed: () -> Unit,
+    onOpenQueue: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
     var showSleep by remember { mutableStateOf(false) }
@@ -145,6 +147,9 @@ fun NowPlayingScreen(
                             color = cs.onSurfaceVariant
                         )
                         Text(fxLabel, style = MaterialTheme.typography.labelMedium, color = cs.primary)
+                    }
+                    IconButton(onClick = onOpenQueue) {
+                        Icon(Icons.Rounded.QueueMusic, contentDescription = "Antrean")
                     }
                     IconButton(onClick = onMore) {
                         Icon(Icons.Rounded.MoreVert, contentDescription = "Menu lagu")

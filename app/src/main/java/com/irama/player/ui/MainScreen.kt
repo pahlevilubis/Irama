@@ -171,6 +171,8 @@ private fun MainScreen(vm: PlayerViewModel) {
     val folders by vm.folders.collectAsStateWithLifecycle()
     val playlists by vm.playlists.collectAsStateWithLifecycle()
     val favoriteIds by vm.favoriteIds.collectAsStateWithLifecycle()
+    val playCounts by vm.playCounts.collectAsStateWithLifecycle()
+    val queue by vm.queue.collectAsStateWithLifecycle()
     val sort by vm.sort.collectAsStateWithLifecycle()
     val loading by vm.loading.collectAsStateWithLifecycle()
     val state by vm.ui.collectAsStateWithLifecycle()
@@ -182,6 +184,7 @@ private fun MainScreen(vm: PlayerViewModel) {
     var showEq by rememberSaveable { mutableStateOf(false) }
     var showDownload by rememberSaveable { mutableStateOf(false) }
     var showRecorder by rememberSaveable { mutableStateOf(false) }
+    var showQueue by rememberSaveable { mutableStateOf(false) }
     var picker by remember { mutableStateOf<PickerRequest?>(null) }
     var dialog by remember { mutableStateOf<LibDialog?>(null) }
 
@@ -224,6 +227,7 @@ private fun MainScreen(vm: PlayerViewModel) {
     LaunchedEffect(openPlayer) {
         if (openPlayer) {
             vm.consumeOpenPlayer()
+            showQueue = false
             showEq = false
             showRecorder = false
             showDownload = false
@@ -308,6 +312,16 @@ private fun MainScreen(vm: PlayerViewModel) {
         onNewFolder = { dialog = LibDialog.NewFolder(null) },
         onPlaylistMore = { dialog = LibDialog.PlaylistMenu(it) },
         onNewPlaylist = { dialog = LibDialog.NewPlaylist(null) },
+        onCustomOrder = vm::setCustomOrder,
+        onBulkAddToPlaylist = { dialog = LibDialog.AddToPlaylist(it) },
+        onBulkMove = { dialog = LibDialog.MoveTo(it) },
+        onBulkDelete = { songs ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                runOp(MediaOps.Delete(songs)) // Android menampilkan dialog konfirmasi sendiri
+            } else {
+                dialog = LibDialog.DeleteSongs(songs)
+            }
+        },
     )
 
     Box(Modifier.fillMaxSize()) {
@@ -318,10 +332,11 @@ private fun MainScreen(vm: PlayerViewModel) {
             folders = folders,
             playlists = playlists,
             favoriteIds = favoriteIds,
+            playCounts = playCounts,
             sort = sort,
             loading = loading,
             state = state,
-            overlayOpen = detail != null || showPlayer || showEq || showDownload || showRecorder || picker != null,
+            overlayOpen = detail != null || showPlayer || showQueue || showEq || showDownload || showRecorder || picker != null,
             cb = homeCallbacks,
             miniPlayer = miniPlayer,
         )
@@ -365,6 +380,9 @@ private fun MainScreen(vm: PlayerViewModel) {
                     else -> null
                 },
                 miniPlayer = miniPlayer,
+                onReorder = if (playlist != null) {
+                    { songs -> vm.setPlaylistOrder(playlist.id, songs) }
+                } else null,
             )
         }
 
@@ -401,6 +419,19 @@ private fun MainScreen(vm: PlayerViewModel) {
                 onToggleFavorite = { currentSong?.let { vm.toggleFavorite(it) } },
                 onMore = { currentSong?.let { dialog = LibDialog.SongMenu(it) } },
                 onSpeed = { dialog = LibDialog.SpeedPitch },
+                onOpenQueue = { showQueue = true },
+            )
+        }
+
+        SlideLayer(if (showQueue) Unit else null) {
+            QueueScreen(
+                queue = queue,
+                currentIndex = state.currentIndex,
+                onBack = { showQueue = false },
+                onPlayIndex = vm::playQueueIndex,
+                onMove = vm::moveQueueItem,
+                onRemove = vm::removeQueueItem,
+                onClearUpcoming = vm::clearUpcoming,
             )
         }
 
@@ -412,9 +443,10 @@ private fun MainScreen(vm: PlayerViewModel) {
     LibraryDialogHost(dialog = dialog, favoriteIds = favoriteIds, state = state, actions = actions)
 
     // Tombol Back: tutup lapisan paling atas dulu
-    BackHandler(enabled = showEq || showPlayer || picker != null || showRecorder || showDownload || detail != null) {
+    BackHandler(enabled = showEq || showQueue || showPlayer || picker != null || showRecorder || showDownload || detail != null) {
         when {
             showEq -> showEq = false
+            showQueue -> showQueue = false
             showPlayer -> showPlayer = false
             picker != null -> picker = null
             showRecorder -> showRecorder = false

@@ -38,6 +38,7 @@ import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -51,6 +52,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -150,15 +152,33 @@ fun SongRow(
     onClick: () -> Unit,
     onMore: (() -> Unit)? = null,
     isFavorite: Boolean = false,
+    /** Teks pengganti durasi di baris kedua (misalnya jumlah putar). */
+    info: String? = null,
+    /** null = bukan mode pilih; true/false = mode pilih (tampil kotak centang). */
+    selected: Boolean? = null,
+    onLongClick: (() -> Unit)? = onMore,
+    modifier: Modifier = Modifier,
+    /** Elemen di ujung kanan, misalnya pegangan geser. */
+    trailing: (@Composable () -> Unit)? = null,
 ) {
     val cs = MaterialTheme.colorScheme
+    val selecting = selected != null
     Row(
-        Modifier
+        modifier
             .fillMaxWidth()
-            .combinedClickable(onClick = onClick, onLongClick = onMore)
-            .padding(start = 16.dp, end = if (onMore != null) 4.dp else 16.dp, top = 8.dp, bottom = 8.dp),
+            .background(if (selected == true) cs.primary.copy(alpha = 0.12f) else Color.Transparent)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .padding(
+                start = if (selecting) 4.dp else 16.dp,
+                end = if (onMore != null || trailing != null) 4.dp else 16.dp,
+                top = 8.dp,
+                bottom = 8.dp
+            ),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        if (selecting) {
+            Checkbox(checked = selected == true, onCheckedChange = { onClick() })
+        }
         AlbumArt(song.uri, Modifier.size(52.dp))
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
@@ -172,7 +192,7 @@ fun SongRow(
             )
             Spacer(Modifier.height(2.dp))
             Text(
-                "${song.artist}  •  ${formatTime(song.durationMs)}",
+                "${song.artist}  •  ${info ?: formatTime(song.durationMs)}",
                 style = MaterialTheme.typography.bodySmall,
                 color = cs.onSurfaceVariant,
                 maxLines = 1,
@@ -192,11 +212,12 @@ fun SongRow(
             Spacer(Modifier.width(8.dp))
             Icon(Icons.Rounded.GraphicEq, contentDescription = "Sedang diputar", tint = cs.primary)
         }
-        if (onMore != null) {
+        if (onMore != null && !selecting) {
             IconButton(onClick = onMore) {
                 Icon(Icons.Rounded.MoreVert, contentDescription = "Menu lagu", tint = cs.onSurfaceVariant)
             }
         }
+        if (trailing != null && !selecting) trailing()
     }
 }
 
