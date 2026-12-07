@@ -412,7 +412,6 @@ private fun MainScreen(vm: PlayerViewModel) {
 
         SlideLayer(liveDetail) { d ->
             val playlist = if (d.kind == DetailKind.PLAYLIST) playlists.firstOrNull { it.id == d.key } else null
-            val folder = if (d.kind == DetailKind.FOLDER) folders.firstOrNull { it.key == d.key } else null
             DetailScreen(
                 detail = d,
                 state = state,
@@ -424,9 +423,6 @@ private fun MainScreen(vm: PlayerViewModel) {
                     playlist != null -> {
                         { dialog = LibDialog.PlaylistMenu(playlist) }
                     }
-                    folder != null -> {
-                        { dialog = LibDialog.FolderMenu(folder) }
-                    }
                     else -> null
                 },
                 onAddSongs = when {
@@ -435,15 +431,6 @@ private fun MainScreen(vm: PlayerViewModel) {
                             picker = PickerRequest("Tambah ke \"${playlist.name}\"", "Tambah", sortedSongs) { chosen ->
                                 vm.addToPlaylist(playlist.id, chosen)
                             }
-                        }
-                    }
-                    folder != null -> {
-                        {
-                            picker = PickerRequest(
-                                "Pindahkan ke \"${folder.name}\"",
-                                "Pindahkan",
-                                sortedSongs.filter { it.folder != folder.key }
-                            ) { chosen -> runOp(MediaOps.Move(chosen, folder.key, folder.name)) }
                         }
                     }
                     else -> null
