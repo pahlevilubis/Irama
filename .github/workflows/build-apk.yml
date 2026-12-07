@@ -20,6 +20,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+          cache: gradle
 
       - name: Siapkan kunci tanda tangan (dari GitHub Secrets)
         env:
@@ -40,7 +41,12 @@ jobs:
         run: |
           set -o pipefail
           chmod +x ./gradlew
-          ./gradlew assembleRelease --no-daemon --stacktrace 2>&1 | tee "$RUNNER_TEMP/build.log"
+          # Coba ulang sekali kalau gagal (misalnya server Maven sedang membatasi download)
+          ./gradlew assembleRelease --no-daemon --stacktrace 2>&1 | tee "$RUNNER_TEMP/build.log" || {
+            echo "Build gagal, coba lagi 90 detik lagi..."
+            sleep 90
+            ./gradlew assembleRelease --no-daemon --stacktrace 2>&1 | tee "$RUNNER_TEMP/build.log"
+          }
           cp app/build/outputs/apk/release/app-release.apk Irama.apk
 
       - name: Upload APK
