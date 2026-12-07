@@ -110,6 +110,75 @@ object CustomOrder {
     }
 }
 
+/** Folder buatan pengguna (supaya folder kosong tetap tampil) + urutan lagu per folder. */
+data class FolderData(
+    val created: Set<String> = emptySet(),
+    val orders: Map<String, List<Long>> = emptyMap(),
+)
+
+object FolderStore {
+    private val _data = MutableStateFlow(FolderData())
+    val data: StateFlow<FolderData> = _data.asStateFlow()
+    private var file: File? = null
+
+    fun init(context: Context) {
+        if (file != null) return
+        val f = File(context.filesDir, "folders.json")
+        file = f
+        _data.value = try {
+            if (!f.exists()) FolderData() else {
+                val o = JSONObject(f.readText())
+                val created = o.optJSONArray("created")?.let { a -> (0 until a.length()).map { a.getString(it) }.toSet() }.orEmpty()
+                val ordersObj = o.optJSONObject("orders")
+                val orders = HashMap<String, List<Long>>()
+                ordersObj?.keys()?.forEach { k ->
+                    val arr = ordersObj.optJSONArray(k) ?: return@forEach
+                    orders[k] = (0 until arr.length()).map { arr.getLong(it) }
+                }
+                FolderData(created, orders)
+            }
+        } catch (e: Exception) {
+            FolderData()
+        }
+    }
+
+    fun addCreated(path: String) = update { it.copy(created = it.created + path) }
+
+    fun setOrder(path: String, songIds: List<Long>) = update { it.copy(orders = it.orders + (path to songIds)) }
+
+    /** Folder dipindah / diganti nama: sesuaikan semua catatan yang ada di bawahnya. */
+    fun renamePrefix(oldPath: String, newPath: String) = update { d ->
+        fun fix(p: String) = if (p.startsWith(oldPath)) newPath + p.removePrefix(oldPath) else p
+        d.copy(
+            created = d.created.mapTo(HashSet()) { fix(it) },
+            orders = d.orders.mapKeys { (k, _) -> fix(k) },
+        )
+    }
+
+    fun removePrefix(path: String) = update { d ->
+        d.copy(
+            created = d.created.filterTo(HashSet()) { !it.startsWith(path) },
+            orders = d.orders.filterKeys { !it.startsWith(path) },
+        )
+    }
+
+    private fun update(change: (FolderData) -> FolderData) {
+        val new = change(_data.value)
+        if (new == _data.value) return
+        _data.value = new
+        try {
+            val o = JSONObject()
+            o.put("created", JSONArray().apply { new.created.forEach { put(it) } })
+            o.put("orders", JSONObject().apply {
+                new.orders.forEach { (k, ids) -> put(k, JSONArray().apply { ids.forEach { put(it) } }) }
+            })
+            file?.writeText(o.toString())
+        } catch (e: Exception) {
+            // abaikan
+        }
+    }
+}
+
 data class Playlist(val id: String, val name: String, val songIds: List<Long>)
 
 /** Playlist & Favorit, disimpan sebagai JSON di penyimpanan internal aplikasi. */

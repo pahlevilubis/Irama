@@ -158,6 +158,8 @@ fun SongRow(
     selected: Boolean? = null,
     onLongClick: (() -> Unit)? = onMore,
     modifier: Modifier = Modifier,
+    /** Gestur tambahan (misalnya tekan-lama-geser); dipasang setelah klik. */
+    gestureModifier: Modifier = Modifier,
     /** Elemen di ujung kanan, misalnya pegangan geser. */
     trailing: (@Composable () -> Unit)? = null,
 ) {
@@ -168,6 +170,7 @@ fun SongRow(
             .fillMaxWidth()
             .background(if (selected == true) cs.primary.copy(alpha = 0.12f) else Color.Transparent)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .then(gestureModifier)
             .padding(
                 start = if (selecting) 4.dp else 16.dp,
                 end = if (onMore != null || trailing != null) 4.dp else 16.dp,

@@ -2,7 +2,10 @@
 
 package com.irama.player.ui
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -19,6 +22,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddToQueue
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DriveFileMove
@@ -56,12 +60,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.irama.player.data.FolderNode
+import com.irama.player.data.FolderPaths
 import com.irama.player.data.MediaFiles
+import com.irama.player.data.allSongs
 import com.irama.player.data.MediaOps
 import com.irama.player.data.NamedGroup
 import com.irama.player.data.Song
@@ -74,14 +82,18 @@ import kotlin.random.Random
 /** Dialog / menu yang sedang tampil di layar utama. */
 sealed interface LibDialog {
     data class SongMenu(val song: Song, val playlist: PlaylistView? = null) : LibDialog
-    data class FolderMenu(val group: NamedGroup) : LibDialog
+    data class FolderMenu(val node: FolderNode) : LibDialog
     data class PlaylistMenu(val playlist: PlaylistView) : LibDialog
     data class RenameSong(val song: Song) : LibDialog
+    /** Pilih folder tujuan untuk lagu-lagu. */
     data class MoveTo(val songs: List<Song>) : LibDialog
-    /** [songs] null → setelah memberi nama, pilih lagu yang mau dimasukkan. */
-    data class NewFolder(val songs: List<Song>?) : LibDialog
-    data class RenameFolder(val group: NamedGroup) : LibDialog
-    data class DeleteFolder(val group: NamedGroup) : LibDialog
+    /** Pilih folder tujuan untuk memindahkan sebuah folder. */
+    data class MoveFolder(val node: FolderNode) : LibDialog
+    /** Buat folder di dalam [parent]; kalau [songs] diisi, lagu itu langsung dipindah ke folder baru. */
+    data class NewFolder(val parent: String, val songs: List<Song>? = null) : LibDialog
+    data class RenameFolder(val node: FolderNode) : LibDialog
+    data class DeleteFolder(val node: FolderNode) : LibDialog
+    data object NeedAllFiles : LibDialog
     data class DeleteSongs(val songs: List<Song>) : LibDialog
     data class AddToPlaylist(val songs: List<Song>) : LibDialog
     data class NewPlaylist(val songs: List<Song>?) : LibDialog
@@ -95,13 +107,18 @@ sealed interface LibDialog {
 class LibraryActions(
     val vm: PlayerViewModel,
     val allSongs: () -> List<Song>,
-    val folders: () -> List<NamedGroup>,
+    val tree: () -> Map<String, FolderNode>,
     val playlists: () -> List<PlaylistView>,
     val runOp: (MediaOps.Op) -> Unit,
     val openPicker: (PickerRequest) -> Unit,
     val show: (LibDialog?) -> Unit,
-    val onFolderRenamed: (oldKey: String, newKey: String) -> Unit,
+    /** Folder dipindah / diganti nama (supaya layar folder yang terbuka ikut pindah). */
+    val onFolderRenamed: (oldPath: String, newPath: String) -> Unit,
+    val onFolderRemoved: (path: String) -> Unit,
     val share: (Song) -> Unit,
+    /** Jalankan [action] kalau izin "Akses semua file" sudah ada; kalau belum, minta izinnya dulu. */
+    val withAllFiles: (action: () -> Unit) -> Unit,
+    val hasAllFiles: () -> Boolean,
 )
 
 @Composable
@@ -117,7 +134,7 @@ fun LibraryDialogHost(
 
     when (d) {
         is LibDialog.SongMenu -> SongMenuSheet(d, d.song.id in favoriteIds, actions, dismiss)
-        is LibDialog.FolderMenu -> FolderMenuSheet(d.group, actions, dismiss)
+        is LibDialog.FolderMenu -> FolderMenuSheet(d.node, actions, dismiss)
         is LibDialog.PlaylistMenu -> PlaylistMenuSheet(d.playlist, actions, dismiss)
 
         is LibDialog.RenameSong -> TextInputDialog(
@@ -133,66 +150,98 @@ fun LibraryDialogHost(
             onDismiss = dismiss
         )
 
-        is LibDialog.MoveTo -> MoveToDialog(d.songs, actions, dismiss)
+        is LibDialog.MoveTo -> {
+            val songs = d.songs
+            val current = songs.map { FolderPaths.normalize(it.folder) }.distinct().singleOrNull()
+            FolderPickerDialog(
+                title = if (songs.size == 1) "Pindahkan Lagu ke…" else "Pindahkan ${songs.size} Lagu ke…",
+                startPath = current?.let { FolderPaths.parentOf(it) } ?: FolderPaths.ROOT,
+                tree = actions.tree(),
+                hidden = { false },
+                canPick = { it != current },
+                onPick = { dest ->
+                    dismiss()
+                    actions.vm.moveSongsToFolder(songs, dest)
+                },
+                onNewFolder = { parent -> actions.show(LibDialog.NewFolder(parent, songs)) },
+                onDismiss = dismiss
+            )
+        }
 
-        is LibDialog.NewFolder -> TextInputDialog(
-            title = "Folder Baru",
-            label = "Nama folder",
-            initial = "",
-            confirm = if (d.songs != null) "Buat & Pindahkan" else "Lanjut",
-            validate = { MediaFiles.folderNameError(it) },
-            onConfirm = { name ->
-                val n = name.trim()
-                val path = "Music/$n/"
-                dismiss()
-                val songs = d.songs
-                if (songs != null) {
-                    actions.runOp(MediaOps.Move(songs, path, n))
-                } else {
-                    actions.openPicker(
-                        PickerRequest("Isi folder \"$n\"", "Pindahkan", actions.allSongs()) { chosen ->
-                            actions.runOp(MediaOps.Move(chosen, path, n))
-                        }
-                    )
-                }
-            },
-            onDismiss = dismiss
-        )
+        is LibDialog.MoveFolder -> {
+            val node = d.node
+            FolderPickerDialog(
+                title = "Pindahkan Folder \"${node.name}\" ke…",
+                startPath = FolderPaths.parentOf(FolderPaths.parentOf(node.path)),
+                tree = actions.tree(),
+                hidden = { FolderPaths.isInside(it, node.path) },
+                canPick = { it != FolderPaths.parentOf(node.path) && !FolderPaths.isInside(it, node.path) },
+                onPick = { dest ->
+                    dismiss()
+                    actions.onFolderRenamed(node.path, dest + node.name + "/")
+                    actions.vm.moveFolder(node, dest)
+                },
+                onNewFolder = null,
+                onDismiss = dismiss
+            )
+        }
 
-        is LibDialog.RenameFolder -> {
-            val parent = MediaOps.parentOf(d.group.key)
+        is LibDialog.NewFolder -> {
+            val existing = actions.tree()[d.parent]?.childPaths.orEmpty().map { FolderPaths.nameOf(it).lowercase() }.toSet()
             TextInputDialog(
-                title = "Ganti Nama Folder",
-                label = "Nama baru",
-                initial = d.group.name,
-                confirm = "Simpan",
+                title = "Folder Baru di \"${FolderPaths.nameOf(d.parent)}\"",
+                label = "Nama folder",
+                initial = "",
+                confirm = if (d.songs.isNullOrEmpty()) "Buat" else "Buat & Pindahkan",
                 validate = {
                     MediaFiles.folderNameError(it)
-                        ?: if (parent.isEmpty()) "Folder utama tidak bisa diganti namanya" else null
+                        ?: if (it.trim().lowercase() in existing) "Folder dengan nama ini sudah ada" else null
                 },
                 onConfirm = { name ->
-                    val n = name.trim()
-                    val newKey = "$parent$n/"
                     dismiss()
-                    actions.onFolderRenamed(d.group.key, newKey)
-                    actions.runOp(MediaOps.Move(d.group.songs, newKey, n))
+                    actions.vm.createFolder(d.parent, name.trim(), d.songs)
                 },
                 onDismiss = dismiss
             )
         }
 
-        is LibDialog.DeleteFolder -> ConfirmDialog(
-            title = "Hapus Folder?",
-            message = "Folder \"${d.group.name}\" beserta ${d.group.songs.size} lagu di dalamnya akan dihapus dari HP. " +
-                "Ini tidak bisa dibatalkan.",
-            confirm = "Hapus",
-            destructive = true,
-            onConfirm = {
-                dismiss()
-                actions.runOp(MediaOps.Delete(d.group.songs))
-            },
-            onDismiss = dismiss
-        )
+        is LibDialog.RenameFolder -> {
+            val node = d.node
+            val parent = FolderPaths.parentOf(node.path)
+            TextInputDialog(
+                title = "Ganti Nama Folder",
+                label = "Nama baru",
+                initial = node.name,
+                confirm = "Simpan",
+                validate = { MediaFiles.folderNameError(it) },
+                onConfirm = { name ->
+                    val n = name.trim()
+                    dismiss()
+                    actions.onFolderRenamed(node.path, "$parent$n/")
+                    actions.vm.renameFolder(node, n)
+                },
+                onDismiss = dismiss
+            )
+        }
+
+        is LibDialog.DeleteFolder -> {
+            val node = d.node
+            ConfirmDialog(
+                title = "Hapus Folder?",
+                message = "Folder \"${node.name}\" beserta ${node.totalSongs} lagu di dalamnya (termasuk subfolder) " +
+                    "akan dihapus dari HP. File lain seperti foto atau dokumen tidak ikut dihapus. Ini tidak bisa dibatalkan.",
+                confirm = "Hapus",
+                destructive = true,
+                onConfirm = {
+                    dismiss()
+                    actions.onFolderRemoved(node.path)
+                    actions.vm.deleteFolder(node)
+                },
+                onDismiss = dismiss
+            )
+        }
+
+        LibDialog.NeedAllFiles -> NeedAllFilesDialog(dismiss)
 
         is LibDialog.DeleteSongs -> ConfirmDialog(
             title = if (d.songs.size == 1) "Hapus Lagu?" else "Hapus ${d.songs.size} Lagu?",
@@ -202,7 +251,7 @@ fun LibraryDialogHost(
             destructive = true,
             onConfirm = {
                 dismiss()
-                actions.runOp(MediaOps.Delete(d.songs))
+                if (actions.hasAllFiles()) actions.vm.deleteSongFiles(d.songs) else actions.runOp(MediaOps.Delete(d.songs))
             },
             onDismiss = dismiss
         )
@@ -347,7 +396,7 @@ private fun SongMenuSheet(d: LibDialog.SongMenu, isFavorite: Boolean, a: Library
                 a.show(LibDialog.RenameSong(song))
             }
             MenuItem(Icons.Rounded.DriveFileMove, "Pindah ke folder…") {
-                a.show(LibDialog.MoveTo(listOf(song)))
+                a.withAllFiles { a.show(LibDialog.MoveTo(listOf(song))) }
             }
             MenuItem(Icons.Rounded.Share, "Bagikan (WhatsApp, dll.)") {
                 dismiss()
@@ -357,7 +406,9 @@ private fun SongMenuSheet(d: LibDialog.SongMenu, isFavorite: Boolean, a: Library
                 a.show(LibDialog.Info(song))
             }
             MenuItem(Icons.Rounded.Delete, "Hapus dari HP", destructive = true) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                if (a.hasAllFiles()) {
+                    a.show(LibDialog.DeleteSongs(listOf(song)))
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     // Android 11+ menampilkan dialog konfirmasi sistem sendiri
                     dismiss()
                     a.runOp(MediaOps.Delete(listOf(song)))
@@ -370,39 +421,55 @@ private fun SongMenuSheet(d: LibDialog.SongMenu, isFavorite: Boolean, a: Library
 }
 
 @Composable
-private fun FolderMenuSheet(group: NamedGroup, a: LibraryActions, dismiss: () -> Unit) {
+private fun FolderMenuSheet(node: FolderNode, a: LibraryActions, dismiss: () -> Unit) {
+    val all = node.allSongs(a.tree())
+    val isRoot = node.path.isEmpty()
     ModalBottomSheet(onDismissRequest = dismiss, containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
-        SheetHeader(group.songs.firstOrNull(), group.name, group.subtitle)
+        SheetHeader(
+            all.firstOrNull(),
+            node.name,
+            "${node.totalSongs} lagu • ${node.childPaths.size} folder" + if (isRoot) "" else " • ${node.path}"
+        )
         Column(
             Modifier
                 .verticalScroll(rememberScrollState())
                 .padding(bottom = 16.dp)
         ) {
-            if (group.songs.isNotEmpty()) {
-                MenuItem(Icons.Rounded.PlayArrow, "Putar semua") {
+            if (all.isNotEmpty()) {
+                MenuItem(Icons.Rounded.PlayArrow, "Putar semua (termasuk subfolder)") {
                     dismiss()
-                    a.vm.play(group.songs, 0)
+                    a.vm.play(all, 0)
                 }
                 MenuItem(Icons.Rounded.Shuffle, "Putar acak") {
                     dismiss()
-                    a.vm.play(group.songs, Random.nextInt(group.songs.size), shuffle = true)
+                    a.vm.play(all, Random.nextInt(all.size), shuffle = true)
                 }
+            }
+            MenuItem(Icons.Rounded.CreateNewFolder, "Buat folder di dalamnya…") {
+                a.withAllFiles { a.show(LibDialog.NewFolder(node.path)) }
             }
             MenuItem(Icons.Rounded.Add, "Masukkan lagu ke folder ini…") {
                 dismiss()
-                a.openPicker(
-                    PickerRequest(
-                        "Pindahkan ke \"${group.name}\"",
-                        "Pindahkan",
-                        a.allSongs().filter { it.folder != group.key }
-                    ) { chosen -> a.runOp(MediaOps.Move(chosen, group.key, group.name)) }
-                )
+                a.withAllFiles {
+                    a.openPicker(
+                        PickerRequest(
+                            "Masukkan ke \"${node.name}\"",
+                            "Pindahkan",
+                            a.allSongs().filter { FolderPaths.normalize(it.folder) != node.path }
+                        ) { chosen -> a.vm.moveSongsToFolder(chosen, node.path) }
+                    )
+                }
             }
-            MenuItem(Icons.Rounded.Edit, "Ganti nama folder") {
-                a.show(LibDialog.RenameFolder(group))
-            }
-            MenuItem(Icons.Rounded.Delete, "Hapus folder & lagunya", destructive = true) {
-                a.show(LibDialog.DeleteFolder(group))
+            if (!isRoot) {
+                MenuItem(Icons.Rounded.Edit, "Ganti nama folder") {
+                    a.withAllFiles { a.show(LibDialog.RenameFolder(node)) }
+                }
+                MenuItem(Icons.Rounded.DriveFileMove, "Pindahkan folder ke…") {
+                    a.withAllFiles { a.show(LibDialog.MoveFolder(node)) }
+                }
+                MenuItem(Icons.Rounded.Delete, "Hapus folder & lagunya", destructive = true) {
+                    a.withAllFiles { a.show(LibDialog.DeleteFolder(node)) }
+                }
             }
         }
     }
@@ -476,31 +543,108 @@ private fun ChoiceRow(icon: ImageVector, title: String, subtitle: String?, onCli
     }
 }
 
+/** Pemilih folder tujuan yang bisa dijelajahi (masuk ke subfolder / naik ke atas). */
 @Composable
-private fun MoveToDialog(songs: List<Song>, a: LibraryActions, dismiss: () -> Unit) {
-    val current = songs.map { it.folder }.distinct().singleOrNull()
-    val folders = a.folders().filter { it.key != current }
+private fun FolderPickerDialog(
+    title: String,
+    startPath: String,
+    tree: Map<String, FolderNode>,
+    hidden: (String) -> Boolean,
+    canPick: (String) -> Boolean,
+    onPick: (String) -> Unit,
+    onNewFolder: ((parent: String) -> Unit)?,
+    onDismiss: () -> Unit,
+) {
+    var current by remember { mutableStateOf(if (tree.containsKey(startPath)) startPath else FolderPaths.ROOT) }
+    val node = tree[current] ?: tree[FolderPaths.ROOT]
+    val children = node?.childPaths.orEmpty().filter { !hidden(it) }
     AlertDialog(
-        onDismissRequest = dismiss,
+        onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        title = { Text("Pindah ke Folder") },
+        title = {
+            Column {
+                Text(title)
+                Text(
+                    "📁 " + (if (current.isEmpty()) FolderPaths.ROOT_NAME else current),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        },
         text = {
-            LazyColumn(Modifier.heightIn(max = 380.dp)) {
-                item {
-                    ChoiceRow(Icons.Rounded.CreateNewFolder, "Folder baru…", "Dibuat di dalam folder Music") {
-                        a.show(LibDialog.NewFolder(songs))
+            LazyColumn(Modifier.heightIn(max = 400.dp)) {
+                if (current.isNotEmpty()) {
+                    item(key = "up") {
+                        val parent = FolderPaths.parentOf(current)
+                        ChoiceRow(Icons.Rounded.ArrowUpward, "Naik ke \"${FolderPaths.nameOf(parent)}\"", null) {
+                            current = parent
+                        }
                     }
                 }
-                items(folders, key = { it.key }) { g ->
-                    ChoiceRow(Icons.Rounded.Folder, g.name, g.key) {
-                        dismiss()
-                        a.runOp(MediaOps.Move(songs, g.key, g.name))
+                if (onNewFolder != null) {
+                    item(key = "new") {
+                        ChoiceRow(Icons.Rounded.CreateNewFolder, "Folder baru di sini…", null) { onNewFolder(current) }
+                    }
+                }
+                items(children, key = { it }) { c ->
+                    val n = tree[c]
+                    ChoiceRow(
+                        Icons.Rounded.Folder,
+                        FolderPaths.nameOf(c),
+                        "${n?.totalSongs ?: 0} lagu • ${n?.childPaths?.size ?: 0} folder"
+                    ) { current = c }
+                }
+                if (children.isEmpty()) {
+                    item(key = "empty") {
+                        Text(
+                            "Tidak ada subfolder di sini.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 8.dp)
+                        )
                     }
                 }
             }
         },
-        confirmButton = {},
-        dismissButton = { TextButton(onClick = dismiss) { Text("Batal") } }
+        confirmButton = {
+            TextButton(onClick = { onPick(current) }, enabled = canPick(current)) { Text("Pindah ke sini") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Batal") } }
+    )
+}
+
+@Composable
+private fun NeedAllFilesDialog(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        icon = { Icon(Icons.Rounded.Folder, contentDescription = null) },
+        title = { Text("Izinkan Akses Semua File") },
+        text = {
+            Text(
+                "Supaya Irama bisa membuat folder, memindah lagu, dan memindah folder di mana saja " +
+                    "(misalnya PRIBADI/MP3) seperti file manager, nyalakan izin \"Akses semua file\" untuk Irama.\n\n" +
+                    "Setelah dinyalakan, kembali ke Irama lalu ulangi langkahnya."
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                onDismiss()
+                val pkg = Uri.parse("package:${context.packageName}")
+                try {
+                    context.startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, pkg))
+                } catch (e: Exception) {
+                    try {
+                        context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                    } catch (ignored: Exception) {
+                    }
+                }
+            }) { Text("Buka Pengaturan") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Nanti") } }
     )
 }
 

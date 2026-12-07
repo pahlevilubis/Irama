@@ -22,6 +22,13 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.irama.player.PlaybackService
 import com.irama.player.data.AlbumGroup
 import com.irama.player.data.CustomOrder
+import com.irama.player.data.FileOps
+import com.irama.player.data.FolderNode
+import com.irama.player.data.FolderPaths
+import com.irama.player.data.FolderStore
+import com.irama.player.data.TitleOverrides
+import com.irama.player.data.allSongs
+import com.irama.player.data.buildFolderTree
 import com.irama.player.data.LibraryEvents
 import com.irama.player.data.MediaOps
 import com.irama.player.data.MusicRepository
@@ -161,6 +168,11 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
+    /** Pohon folder (bertingkat), kunci = path folder ("" = penyimpanan utama). */
+    val folderTree: StateFlow<Map<String, FolderNode>> = combine(_songs, FolderStore.data) { songs, data ->
+        buildFolderTree(songs, data) { FileOps.folderExists(it) }
+    }.flowOn(Dispatchers.IO).stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+
     val playlists: StateFlow<List<PlaylistView>> = combine(PlaylistStore.playlists, _songs) { lists, songs ->
         val byId = songs.associateBy { it.id }
         lists.map { p ->
@@ -270,6 +282,19 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     /** Simpan urutan hasil geser di mode "Urutan Sendiri". */
     fun setCustomOrder(songs: List<Song>) {
         CustomOrder.set(songs.map { it.id })
+    }
+
+    /** Lagu digeser di tab Lagu: simpan urutannya dan pindah ke mode "Urutan Sendiri". */
+    fun applyCustomOrder(songs: List<Song>) {
+        CustomOrder.set(songs.map { it.id })
+        if (_sort.value != SortOrder.CUSTOM) {
+            setSort(SortOrder.CUSTOM)
+            toast("Urutan disimpan sebagai \"Urutan Sendiri\"")
+        }
+    }
+
+    fun setFolderOrder(path: String, songs: List<Song>) {
+        FolderStore.setOrder(path, songs.map { it.id })
     }
 
     fun setPlaylistOrder(playlistId: String, songs: List<Song>) {
@@ -585,6 +610,99 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
+    }
+
+    // ---------- Folder & file (butuh izin "Akses semua file") ----------
+
+    fun hasAllFilesAccess(): Boolean = FileOps.hasAllFilesAccess()
+
+    private fun fileOp(work: suspend () -> String) {
+        viewModelScope.launch {
+            val msg = withContext(Dispatchers.IO) {
+                try {
+                    work()
+                } catch (e: Exception) {
+                    e.message ?: "Gagal: ${e.javaClass.simpleName}"
+                }
+            }
+            toast(msg)
+            LibraryEvents.notifyChanged()
+        }
+    }
+
+    private fun moveMessage(ok: Int, failed: Int, folderName: String): String = when {
+        failed == 0 -> if (ok == 1) "Lagu dipindah ke \"$folderName\"" else "$ok lagu dipindah ke \"$folderName\""
+        ok == 0 -> "Gagal memindahkan lagu"
+        else -> "$ok dipindah, $failed gagal"
+    }
+
+    /** Buat folder baru di dalam [parent]; kalau [songs] diisi, lagu-lagu itu langsung dipindah ke sana. */
+    fun createFolder(parent: String, name: String, songs: List<Song>? = null) = fileOp {
+        val path = FileOps.createFolder(parent, name)
+        FolderStore.addCreated(path)
+        if (songs.isNullOrEmpty()) {
+            "Folder \"${name.trim()}\" dibuat"
+        } else {
+            val (ok, failed, changed) = FileOps.moveSongs(songs, path)
+            FileOps.scan(getApplication<Application>(), changed)
+            moveMessage(ok, failed, name.trim())
+        }
+    }
+
+    fun moveSongsToFolder(songs: List<Song>, dest: String) = fileOp {
+        val (ok, failed, changed) = FileOps.moveSongs(songs, dest)
+        FileOps.scan(getApplication<Application>(), changed)
+        moveMessage(ok, failed, FolderPaths.nameOf(dest))
+    }
+
+    fun moveFolder(node: FolderNode, destParent: String) = fileOp {
+        val newPath = FileOps.moveFolder(node.path, destParent)
+        if (newPath == node.path) return@fileOp "Folder sudah ada di sana"
+        FolderStore.renamePrefix(node.path, newPath)
+        rescanMovedFolder(node, newPath)
+        "Folder \"${node.name}\" dipindah ke \"${FolderPaths.nameOf(destParent)}\""
+    }
+
+    fun renameFolder(node: FolderNode, newName: String) = fileOp {
+        val newPath = FileOps.renameFolder(node.path, newName)
+        FolderStore.renamePrefix(node.path, newPath)
+        rescanMovedFolder(node, newPath)
+        "Nama folder diganti jadi \"${newName.trim()}\""
+    }
+
+    private suspend fun rescanMovedFolder(node: FolderNode, newPath: String) {
+        val oldAbs = FileOps.dirOf(node.path).absolutePath
+        val newAbs = FileOps.dirOf(newPath).absolutePath
+        val paths = node.allSongs(folderTree.value)
+            .filter { it.path.isNotBlank() }
+            .flatMap { listOf(it.path, newAbs + it.path.removePrefix(oldAbs)) }
+        FileOps.scan(getApplication<Application>(), paths)
+    }
+
+    fun deleteFolder(node: FolderNode) = fileOp {
+        val songs = node.allSongs(folderTree.value)
+        val (ok, failed) = FileOps.deleteFolder(node.path, songs)
+        FolderStore.removePrefix(node.path)
+        afterFilesDeleted(songs)
+        if (failed == 0) "Folder \"${node.name}\" dihapus ($ok lagu)" else "$ok lagu dihapus, $failed gagal"
+    }
+
+    fun deleteSongFiles(songs: List<Song>) = fileOp {
+        val (ok, failed) = FileOps.deleteSongs(songs)
+        afterFilesDeleted(songs)
+        when {
+            failed == 0 -> if (ok == 1) "Lagu dihapus" else "$ok lagu dihapus"
+            else -> "$ok dihapus, $failed gagal"
+        }
+    }
+
+    private suspend fun afterFilesDeleted(songs: List<Song>) {
+        val ctx = getApplication<Application>()
+        val ids = songs.map { it.id }
+        PlaylistStore.forget(ids)
+        TitleOverrides.remove(ctx, ids)
+        FileOps.scan(ctx, songs.mapNotNull { s -> s.path.takeIf { it.isNotBlank() } })
+        withContext(Dispatchers.Main) { removeFromQueue(songs.map { it.mediaId }.toSet()) }
     }
 
     private fun describe(op: MediaOps.Op, r: MediaOps.Result.Done): String = when (op) {

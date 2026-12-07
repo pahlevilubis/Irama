@@ -95,6 +95,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.irama.player.data.AlbumGroup
+import com.irama.player.data.FolderNode
+import com.irama.player.data.FolderPaths
 import com.irama.player.data.NamedGroup
 import com.irama.player.data.Song
 import kotlinx.coroutines.launch
@@ -124,8 +126,7 @@ class HomeCallbacks(
     val onRefresh: () -> Unit,
     val onSortChange: (SortOrder) -> Unit,
     val onSongMore: (Song) -> Unit,
-    val onFolderMore: (NamedGroup) -> Unit,
-    val onNewFolder: () -> Unit,
+    val folder: FolderCallbacks,
     val onPlaylistMore: (PlaylistView) -> Unit,
     val onNewPlaylist: () -> Unit,
     val onCustomOrder: (List<Song>) -> Unit,
@@ -139,7 +140,7 @@ fun HomeScreen(
     songs: List<Song>,
     albums: List<AlbumGroup>,
     artists: List<NamedGroup>,
-    folders: List<NamedGroup>,
+    tree: Map<String, FolderNode>,
     playlists: List<PlaylistView>,
     favoriteIds: Set<Long>,
     playCounts: Map<Long, Int>,
@@ -332,7 +333,7 @@ fun HomeScreen(
                 songs.isEmpty() -> EmptyLibrary(cb)
                 searching -> SearchResults(songs, query, state.mediaId, favoriteIds, cb)
                 else -> LibraryPager(
-                    songs, albums, artists, folders, playlists, favoriteIds, playCounts, sort, state.mediaId,
+                    songs, albums, artists, tree, playlists, favoriteIds, playCounts, sort, state.mediaId,
                     selected = selected,
                     onSelectionChange = { selected = it },
                     cb = cb
@@ -391,7 +392,7 @@ private fun LibraryPager(
     songs: List<Song>,
     albums: List<AlbumGroup>,
     artists: List<NamedGroup>,
-    folders: List<NamedGroup>,
+    tree: Map<String, FolderNode>,
     playlists: List<PlaylistView>,
     favoriteIds: Set<Long>,
     playCounts: Map<Long, Int>,
@@ -434,22 +435,21 @@ private fun LibraryPager(
                 3 -> GroupsTab(artists, icon = null, onMore = null, header = null) { g ->
                     cb.onOpenDetail(Detail(g.name, "Artis", g.songs))
                 }
-                else -> GroupsTab(
-                    folders,
-                    icon = Icons.Rounded.Folder,
-                    onMore = cb.onFolderMore,
-                    header = {
-                        OutlinedButton(
-                            onClick = cb.onNewFolder,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-                        ) {
-                            Icon(Icons.Rounded.CreateNewFolder, contentDescription = null)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Folder Baru")
-                        }
+                else -> {
+                    val root = tree[FolderPaths.ROOT]
+                    if (root != null) {
+                        FolderContent(
+                            node = root,
+                            tree = tree,
+                            currentId = currentId,
+                            favoriteIds = favoriteIds,
+                            selected = emptySet(),
+                            onSelectionChange = {},
+                            selectionEnabled = false,
+                            cb = cb.folder,
+                            bottomPadding = 88.dp,
+                        )
                     }
-                ) { g ->
-                    cb.onOpenDetail(Detail(g.name, g.key.ifBlank { "Folder" }, g.songs, DetailKind.FOLDER, g.key))
                 }
             }
         }
@@ -528,10 +528,10 @@ private fun SongsTab(
                 }
                 val hint = when {
                     selecting -> "Ketuk lagu untuk menambah/mengurangi pilihan"
-                    custom -> "Geser ☰ di kanan untuk mengatur urutan lagu sesukamu"
+                    custom -> "Tekan lama lalu geser lagu untuk mengatur urutannya"
                     sort == SortOrder.LEAST_PLAYED ->
                         "Lagu yang belum/jarang diputar ada di atas. Tekan lama sebuah lagu untuk memilih beberapa, lalu hapus sekaligus."
-                    else -> null
+                    else -> "Tip: tekan lama sebuah lagu untuk memilih, atau tekan lama lalu geser untuk memindah urutannya"
                 }
                 if (hint != null) {
                     Text(
@@ -556,7 +556,7 @@ private fun SongsTab(
                     if (c == 0) "belum pernah diputar" else "diputar $c×"
                 } else null,
                 selected = if (selecting) s.id in selected else null,
-                onLongClick = { toggle(s.id) },
+                onLongClick = null,
                 modifier = if (dragging) {
                     Modifier
                         .zIndex(1f)
@@ -566,9 +566,16 @@ private fun SongsTab(
                         }
                         .background(cs.surfaceContainerHighest)
                 } else Modifier.animateItem(),
-                trailing = if (custom) {
-                    { DragHandle(reorder, s.id) { cb.onCustomOrder(local) } }
-                } else null,
+                // Tekan lama: pilih lagu. Tekan lama lalu geser: atur urutan (jadi "Urutan Sendiri").
+                gestureModifier = Modifier.longPressDrag(
+                    state = reorder,
+                    key = s.id,
+                    enabled = !selecting,
+                    onLongPress = { toggle(s.id) },
+                    onDragEnd = {
+                        if (local.map { it.id } != songs.map { it.id }) cb.onCustomOrder(local)
+                    }
+                ),
             )
         }
     }
@@ -937,7 +944,7 @@ fun DetailScreen(
             if (onReorder != null && local.size > 1) {
                 item(key = "reorder-hint") {
                     Text(
-                        "Geser ☰ untuk mengatur urutan lagu di playlist ini",
+                        "Tekan lama lalu geser lagu untuk mengatur urutan di playlist ini",
                         style = MaterialTheme.typography.bodySmall,
                         color = cs.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
@@ -952,6 +959,9 @@ fun DetailScreen(
                     onClick = { onPlay(local, i, false) },
                     onMore = { onSongMore(s) },
                     isFavorite = s.id in favoriteIds,
+                    onLongClick = if (onReorder == null) {
+                        { onSongMore(s) }
+                    } else null,
                     modifier = if (dragging) {
                         Modifier
                             .zIndex(1f)
@@ -961,9 +971,13 @@ fun DetailScreen(
                             }
                             .background(cs.surfaceContainerHighest)
                     } else Modifier.animateItem(),
-                    trailing = if (onReorder != null) {
-                        { DragHandle(reorder, s.id) { onReorder(local) } }
-                    } else null,
+                    gestureModifier = Modifier.longPressDrag(
+                        state = reorder,
+                        key = s.id,
+                        enabled = onReorder != null,
+                        onLongPress = { onSongMore(s) },
+                        onDragEnd = { if (local.map { it.id } != detail.songs.map { it.id }) onReorder?.invoke(local) }
+                    ),
                 )
             }
         }

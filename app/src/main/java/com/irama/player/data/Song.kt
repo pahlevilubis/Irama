@@ -20,6 +20,8 @@ data class Song(
     val mime: String = "",
     /** Waktu file ditambahkan (detik sejak 1970). */
     val dateAdded: Long = 0L,
+    /** Lokasi file lengkap, misalnya /storage/emulated/0/PRIBADI/MP3/lagu.mp3 */
+    val path: String = "",
 ) {
     /** ID yang dipakai pemutar (sama dengan URI lagu). */
     val mediaId: String = uri.toString()

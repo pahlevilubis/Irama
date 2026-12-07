@@ -18,6 +18,9 @@
     <!-- Download audio dari YouTube -->
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!-- Kelola folder seperti file manager (buat / pindah / ganti nama folder di mana saja) -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+
     <!-- Rekam suara -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
 

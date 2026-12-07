@@ -53,11 +53,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.irama.player.audio.AudioFx
 import com.irama.player.audio.SleepTimer
+import com.irama.player.data.FolderNode
+import com.irama.player.data.FolderPaths
 import com.irama.player.data.MediaFiles
+import com.irama.player.data.Song
 import com.irama.player.data.MediaOps
 import com.irama.player.download.OpenInbox
 import com.irama.player.download.ShareInbox
 import com.irama.player.download.YtDownloader
+import kotlinx.coroutines.delay
 
 @Composable
 fun IramaRoot(vm: PlayerViewModel = viewModel()) {
@@ -169,6 +173,7 @@ private fun MainScreen(vm: PlayerViewModel) {
     val albums by vm.albums.collectAsStateWithLifecycle()
     val artists by vm.artists.collectAsStateWithLifecycle()
     val folders by vm.folders.collectAsStateWithLifecycle()
+    val folderTree by vm.folderTree.collectAsStateWithLifecycle()
     val playlists by vm.playlists.collectAsStateWithLifecycle()
     val favoriteIds by vm.favoriteIds.collectAsStateWithLifecycle()
     val playCounts by vm.playCounts.collectAsStateWithLifecycle()
@@ -186,6 +191,9 @@ private fun MainScreen(vm: PlayerViewModel) {
     var showRecorder by rememberSaveable { mutableStateOf(false) }
     var showQueue by rememberSaveable { mutableStateOf(false) }
     var picker by remember { mutableStateOf<PickerRequest?>(null) }
+    // Penjelajah folder: folder yang sedang dibuka (null = tertutup) + lagu yang dipilih di dalamnya
+    var folderPath by rememberSaveable { mutableStateOf<String?>(null) }
+    var folderSelected by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var dialog by remember { mutableStateOf<LibDialog?>(null) }
 
     // Pesan singkat dari ViewModel
@@ -279,23 +287,78 @@ private fun MainScreen(vm: PlayerViewModel) {
     }
     val fxLabel = if (!fx.enabled) "Efek: mati" else "Mode: ${fx.preset}"
 
+    // Operasi folder butuh izin "Akses semua file" (Android 11+)
+    val withAllFiles: (() -> Unit) -> Unit = { action ->
+        when {
+            vm.hasAllFilesAccess() -> action()
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> dialog = LibDialog.NeedAllFiles
+            else -> Toast.makeText(context, "Fitur folder butuh Android 11 atau lebih baru", Toast.LENGTH_LONG).show()
+        }
+    }
+    val deleteSongs: (List<Song>) -> Unit = { songs ->
+        when {
+            vm.hasAllFilesAccess() -> dialog = LibDialog.DeleteSongs(songs)
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> runOp(MediaOps.Delete(songs)) // dialog sistem
+            else -> dialog = LibDialog.DeleteSongs(songs)
+        }
+    }
+
     val actions = LibraryActions(
         vm = vm,
         allSongs = { sortedSongs },
-        folders = { folders },
+        tree = { folderTree },
         playlists = { playlists },
         runOp = runOp,
         openPicker = { picker = it },
         show = { dialog = it },
-        onFolderRenamed = { oldKey, newKey ->
+        onFolderRenamed = { oldPath, newPath ->
             val d = detail
-            if (d != null && d.kind == DetailKind.FOLDER && d.key == oldKey) detail = d.copy(key = newKey)
+            if (d != null && d.kind == DetailKind.FOLDER && d.key == oldPath) detail = d.copy(key = newPath)
+            val fp = folderPath
+            if (fp != null && fp.startsWith(oldPath)) folderPath = newPath + fp.removePrefix(oldPath)
+        },
+        onFolderRemoved = { path ->
+            val fp = folderPath
+            if (fp != null && fp.startsWith(path)) {
+                val parent = FolderPaths.parentOf(path)
+                folderPath = parent.ifEmpty { null }
+            }
         },
         share = { song ->
             try {
                 MediaFiles.share(context, song)
             } catch (e: Exception) {
                 Toast.makeText(context, "Tidak bisa membagikan lagu ini", Toast.LENGTH_SHORT).show()
+            }
+        },
+        withAllFiles = withAllFiles,
+        hasAllFiles = { vm.hasAllFilesAccess() },
+    )
+
+    val folderCallbacks = FolderCallbacks(
+        onOpenFolder = { path ->
+            folderSelected = emptySet()
+            folderPath = path
+        },
+        onPlay = play,
+        onSongMore = { dialog = LibDialog.SongMenu(it) },
+        onFolderMore = { dialog = LibDialog.FolderMenu(it) },
+        onNewFolder = { parent -> withAllFiles { dialog = LibDialog.NewFolder(parent) } },
+        onAddSongsHere = { node ->
+            withAllFiles {
+                picker = PickerRequest(
+                    "Masukkan ke \"${node.name}\"",
+                    "Pindahkan",
+                    sortedSongs.filter { FolderPaths.normalize(it.folder) != node.path }
+                ) { chosen -> vm.moveSongsToFolder(chosen, node.path) }
+            }
+        },
+        onReorder = { path, songs -> vm.setFolderOrder(path, songs) },
+        onMoveSongsInto = { songs, dest -> withAllFiles { vm.moveSongsToFolder(songs, dest) } },
+        onMoveFolderInto = { node, dest ->
+            withAllFiles {
+                actions.onFolderRenamed(node.path, dest + node.name + "/")
+                vm.moveFolder(node, dest)
             }
         },
     )
@@ -308,35 +371,41 @@ private fun MainScreen(vm: PlayerViewModel) {
         onRefresh = vm::reloadLibrary,
         onSortChange = vm::setSort,
         onSongMore = { dialog = LibDialog.SongMenu(it) },
-        onFolderMore = { dialog = LibDialog.FolderMenu(it) },
-        onNewFolder = { dialog = LibDialog.NewFolder(null) },
+        folder = folderCallbacks,
         onPlaylistMore = { dialog = LibDialog.PlaylistMenu(it) },
         onNewPlaylist = { dialog = LibDialog.NewPlaylist(null) },
-        onCustomOrder = vm::setCustomOrder,
+        onCustomOrder = vm::applyCustomOrder,
         onBulkAddToPlaylist = { dialog = LibDialog.AddToPlaylist(it) },
-        onBulkMove = { dialog = LibDialog.MoveTo(it) },
-        onBulkDelete = { songs ->
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                runOp(MediaOps.Delete(songs)) // Android menampilkan dialog konfirmasi sendiri
-            } else {
-                dialog = LibDialog.DeleteSongs(songs)
-            }
-        },
+        onBulkMove = { songs -> withAllFiles { dialog = LibDialog.MoveTo(songs) } },
+        onBulkDelete = deleteSongs,
     )
+
+    // Folder yang sedang dibuka; saat folder baru dipindah/diganti nama, tampilkan isi lama sebentar
+    val lastFolder = remember { arrayOfNulls<FolderNode>(1) }
+    val folderNode: FolderNode? = folderPath?.let { p -> folderTree[p]?.also { lastFolder[0] = it } ?: lastFolder[0] }
+    LaunchedEffect(folderPath, folderTree) {
+        val p = folderPath ?: return@LaunchedEffect
+        if (folderTree.isEmpty() || folderTree.containsKey(p)) return@LaunchedEffect
+        delay(4000) // tunggu daftar lagu dimuat ulang
+        var cur = p
+        while (cur.isNotEmpty() && !vm.folderTree.value.containsKey(cur)) cur = FolderPaths.parentOf(cur)
+        folderPath = cur.ifEmpty { null }
+    }
 
     Box(Modifier.fillMaxSize()) {
         HomeScreen(
             songs = sortedSongs,
             albums = albums,
             artists = artists,
-            folders = folders,
+            tree = folderTree,
             playlists = playlists,
             favoriteIds = favoriteIds,
             playCounts = playCounts,
             sort = sort,
             loading = loading,
             state = state,
-            overlayOpen = detail != null || showPlayer || showQueue || showEq || showDownload || showRecorder || picker != null,
+            overlayOpen = detail != null || folderPath != null || showPlayer || showQueue || showEq || showDownload ||
+                showRecorder || picker != null,
             cb = homeCallbacks,
             miniPlayer = miniPlayer,
         )
@@ -383,6 +452,26 @@ private fun MainScreen(vm: PlayerViewModel) {
                 onReorder = if (playlist != null) {
                     { songs -> vm.setPlaylistOrder(playlist.id, songs) }
                 } else null,
+            )
+        }
+
+        SlideLayer(folderNode) { node ->
+            FolderScreen(
+                node = node,
+                tree = folderTree,
+                state = state,
+                favoriteIds = favoriteIds,
+                selected = folderSelected,
+                onSelectionChange = { folderSelected = it },
+                onBack = {
+                    folderSelected = emptySet()
+                    folderPath = FolderPaths.parentOf(node.path).ifEmpty { null }
+                },
+                cb = folderCallbacks,
+                onBulkAddToPlaylist = { dialog = LibDialog.AddToPlaylist(it) },
+                onBulkMove = { songs -> withAllFiles { dialog = LibDialog.MoveTo(songs) } },
+                onBulkDelete = deleteSongs,
+                miniPlayer = miniPlayer,
             )
         }
 
@@ -443,7 +532,10 @@ private fun MainScreen(vm: PlayerViewModel) {
     LibraryDialogHost(dialog = dialog, favoriteIds = favoriteIds, state = state, actions = actions)
 
     // Tombol Back: tutup lapisan paling atas dulu
-    BackHandler(enabled = showEq || showQueue || showPlayer || picker != null || showRecorder || showDownload || detail != null) {
+    BackHandler(
+        enabled = showEq || showQueue || showPlayer || picker != null || showRecorder || showDownload ||
+            folderPath != null || detail != null
+    ) {
         when {
             showEq -> showEq = false
             showQueue -> showQueue = false
@@ -451,6 +543,8 @@ private fun MainScreen(vm: PlayerViewModel) {
             picker != null -> picker = null
             showRecorder -> showRecorder = false
             showDownload -> showDownload = false
+            folderSelected.isNotEmpty() && folderPath != null -> folderSelected = emptySet()
+            folderPath != null -> folderPath = FolderPaths.parentOf(folderPath ?: "").ifEmpty { null }
             else -> detail = null
         }
     }

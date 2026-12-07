@@ -28,6 +28,7 @@ object MusicRepository {
             MediaStore.Audio.Media.SIZE,
             MediaStore.Audio.Media.MIME_TYPE,
             MediaStore.Audio.Media.DATE_ADDED,
+            @Suppress("DEPRECATION") MediaStore.Audio.Media.DATA,
         )
         val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0 AND " +
             "(${MediaStore.Audio.Media.DURATION} >= ? OR ${MediaStore.Audio.Media.RELATIVE_PATH} LIKE ?)"
@@ -48,6 +49,8 @@ object MusicRepository {
             val sizeCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.SIZE)
             val mimeCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.MIME_TYPE)
             val dateCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED)
+            @Suppress("DEPRECATION")
+            val dataCol = c.getColumnIndex(MediaStore.Audio.Media.DATA)
 
             while (c.moveToNext()) {
                 val id = c.getLong(idCol)
@@ -68,6 +71,7 @@ object MusicRepository {
                     sizeBytes = if (c.isNull(sizeCol)) 0L else c.getLong(sizeCol),
                     mime = c.getString(mimeCol).orEmpty(),
                     dateAdded = if (c.isNull(dateCol)) 0L else c.getLong(dateCol),
+                    path = if (dataCol < 0 || c.isNull(dataCol)) "" else c.getString(dataCol),
                 )
             }
         }

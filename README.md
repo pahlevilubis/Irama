@@ -18,6 +18,10 @@ Aplikasi pemutar lagu yang sudah ada di HP (offline).
   favorit ♥, tambah ke playlist, **ganti nama**, **pindah ke folder / folder baru**, bagikan ke WhatsApp,
   info lagu, **hapus**. Di tab Folder: buat folder baru, ganti nama folder, hapus folder.
   (Untuk file milik aplikasi lain, Android akan menampilkan dialog izin — itu normal.)
+- **Folder seperti file manager** — tab Folder bisa dijelajahi bertingkat (misalnya PRIBADI → MP3 → Dangdut):
+  buat folder di dalam folder, masukkan lagu, pindahkan / ganti nama / hapus folder. **Tekan lama lalu geser**
+  lagu untuk mengatur urutan, atau jatuhkan lagu / folder ke atas folder lain untuk memindahkannya.
+  Butuh izin *Akses semua file* (Irama akan memintanya saat pertama kali dipakai).
 - **Pilih banyak lagu sekaligus** — tekan lama sebuah lagu, centang beberapa, lalu hapus / pindah folder /
   tambah ke playlist sekaligus
 - **Geser untuk mengatur urutan (☰)** — di urutan *Urutan Sendiri*, di dalam playlist, dan di layar **Antrean**
